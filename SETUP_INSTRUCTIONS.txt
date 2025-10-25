@@ -1,0 +1,1936 @@
+================================================================================
+MINI PROJECT MANAGER - COMPLETE SETUP GUIDE (Assignment 2)
+================================================================================
+
+This comprehensive guide includes ALL code needed to build the Mini Project
+Manager application from scratch with proper Git commits.
+
+Project Features:
+- User Authentication (Register/Login with JWT)
+- Project Management (Create, View, Delete)
+- Task Management (Create, Toggle, Delete within projects)
+- Protected Routes & Authorization
+- In-memory data storage
+
+================================================================================
+PREREQUISITES
+================================================================================
+
+Required Software:
+1. .NET 9.0 SDK - https://dotnet.microsoft.com/download
+2. Node.js v16+ and npm - https://nodejs.org/
+3. Git - https://git-scm.com/
+
+Verify installations:
+  dotnet --version
+  node --version
+  npm --version
+  git --version
+
+================================================================================
+INITIAL SETUP
+================================================================================
+
+Navigate to assignment directory:
+  cd /home/alpha/Desktop/assn/assn2
+  git init
+  
+Create README:
+  echo "# Mini Project Manager" > README.md
+  echo "Full-stack project management system with authentication" >> README.md
+  git add README.md
+  git commit -m "Initial commit: Add project README"
+
+================================================================================
+COMMIT 1: Backend Project Structure
+================================================================================
+
+Create .NET project:
+  dotnet new web -n ProjectManagerAPI
+  cd ProjectManagerAPI
+
+Install packages:
+  dotnet add package Microsoft.AspNetCore.Authentication.JwtBearer
+  dotnet add package System.IdentityModel.Tokens.Jwt
+
+Create folders:
+  mkdir Models
+  mkdir DTOs
+  mkdir Services
+
+---
+FILE: Models/User.cs
+---
+namespace ProjectManagerAPI.Models
+{
+    public class User
+    {
+        public Guid Id { get; set; }
+        public string Username { get; set; } = string.Empty;
+        public string PasswordHash { get; set; } = string.Empty;
+        public DateTime CreatedAt { get; set; }
+    }
+}
+
+---
+FILE: Models/Project.cs
+---
+namespace ProjectManagerAPI.Models
+{
+    public class Project
+    {
+        public Guid Id { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public Guid UserId { get; set; }
+    }
+}
+
+---
+FILE: Models/TaskItem.cs
+---
+namespace ProjectManagerAPI.Models
+{
+    public class TaskItem
+    {
+        public Guid Id { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public DateTime? DueDate { get; set; }
+        public bool IsCompleted { get; set; }
+        public Guid ProjectId { get; set; }
+    }
+}
+
+---
+FILE: DTOs/AuthDtos.cs
+---
+namespace ProjectManagerAPI.DTOs
+{
+    public record RegisterDto(string Username, string Password);
+    public record LoginDto(string Username, string Password);
+    public record AuthResponseDto(string Token, string Username);
+}
+
+---
+FILE: DTOs/ProjectDtos.cs
+---
+namespace ProjectManagerAPI.DTOs
+{
+    public record CreateProjectDto(string Title, string? Description);
+    public record UpdateProjectDto(string Title, string? Description);
+}
+
+---
+FILE: DTOs/TaskDtos.cs
+---
+namespace ProjectManagerAPI.DTOs
+{
+    public record CreateTaskDto(string Title, DateTime? DueDate);
+    public record UpdateTaskDto(string? Title, DateTime? DueDate, bool? IsCompleted);
+}
+
+---
+FILE: Properties/launchSettings.json
+---
+{
+  "$schema": "https://json.schemastore.org/launchsettings.json",
+  "profiles": {
+    "http": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5124",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}
+
+---
+FILE: .gitignore
+---
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+Commit:
+  cd ..
+  git add ProjectManagerAPI/
+  git commit -m "feat: Initialize backend with models and DTOs"
+
+================================================================================
+COMMIT 2: Authentication Service
+================================================================================
+
+---
+FILE: ProjectManagerAPI/Services/AuthService.cs
+---
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.IdentityModel.Tokens;
+using ProjectManagerAPI.Models;
+
+namespace ProjectManagerAPI.Services
+{
+    public class AuthService
+    {
+        private readonly string _jwtSecret;
+        private readonly List<User> _users;
+
+        public AuthService(string jwtSecret, List<User> users)
+        {
+            _jwtSecret = jwtSecret;
+            _users = users;
+        }
+
+        public string HashPassword(string password)
+        {
+            using var sha256 = SHA256.Create();
+            var bytes = Encoding.UTF8.GetBytes(password);
+            var hash = sha256.ComputeHash(bytes);
+            return Convert.ToBase64String(hash);
+        }
+
+        public bool VerifyPassword(string password, string hash)
+        {
+            return HashPassword(password) == hash;
+        }
+
+        public string GenerateToken(User user)
+        {
+            var tokenHandler = new JwtSecurityTokenHandler();
+            var key = Encoding.ASCII.GetBytes(_jwtSecret);
+            var tokenDescriptor = new SecurityTokenDescriptor
+            {
+                Subject = new ClaimsIdentity(new[]
+                {
+                    new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                    new Claim(ClaimTypes.Name, user.Username)
+                }),
+                Expires = DateTime.UtcNow.AddDays(7),
+                SigningCredentials = new SigningCredentials(
+                    new SymmetricSecurityKey(key),
+                    SecurityAlgorithms.HmacSha256Signature)
+            };
+            var token = tokenHandler.CreateToken(tokenDescriptor);
+            return tokenHandler.WriteToken(token);
+        }
+
+        public User? Register(string username, string password)
+        {
+            if (_users.Any(u => u.Username == username))
+                return null;
+
+            var user = new User
+            {
+                Id = Guid.NewGuid(),
+                Username = username,
+                PasswordHash = HashPassword(password),
+                CreatedAt = DateTime.UtcNow
+            };
+
+            _users.Add(user);
+            return user;
+        }
+
+        public User? Login(string username, string password)
+        {
+            var user = _users.FirstOrDefault(u => u.Username == username);
+            if (user == null || !VerifyPassword(password, user.PasswordHash))
+                return null;
+
+            return user;
+        }
+    }
+}
+
+---
+FILE: ProjectManagerAPI/appsettings.json (UPDATE)
+---
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*",
+  "JwtSettings": {
+    "Secret": "YourSuperSecretKeyThatIsAtLeast32CharactersLong123456"
+  }
+}
+
+Commit:
+  git add ProjectManagerAPI/
+  git commit -m "feat: Add authentication service with JWT"
+
+================================================================================
+COMMIT 3: API Endpoints
+================================================================================
+
+---
+FILE: ProjectManagerAPI/Program.cs (COMPLETE FILE)
+---
+using System.Security.Claims;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.IdentityModel.Tokens;
+using ProjectManagerAPI.DTOs;
+using ProjectManagerAPI.Models;
+using ProjectManagerAPI.Services;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var jwtSecret = builder.Configuration["JwtSettings:Secret"]!;
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AllowReactApp",
+        policy => policy.WithOrigins("http://localhost:3000")
+                         .AllowAnyHeader()
+                         .AllowAnyMethod()
+                         .AllowCredentials());
+});
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.ASCII.GetBytes(jwtSecret)),
+            ValidateIssuer = false,
+            ValidateAudience = false,
+            ClockSkew = TimeSpan.Zero
+        };
+    });
+
+builder.Services.AddAuthorization();
+
+var app = builder.Build();
+
+app.UseCors("AllowReactApp");
+app.UseAuthentication();
+app.UseAuthorization();
+
+var users = new List<User>();
+var projects = new List<Project>();
+var tasks = new List<TaskItem>();
+
+var authService = new AuthService(jwtSecret, users);
+
+app.MapPost("/api/auth/register", ([FromBody] RegisterDto dto) =>
+{
+    if (string.IsNullOrWhiteSpace(dto.Username) || string.IsNullOrWhiteSpace(dto.Password))
+        return Results.BadRequest(new { message = "Username and password are required" });
+
+    if (dto.Password.Length < 6)
+        return Results.BadRequest(new { message = "Password must be at least 6 characters" });
+
+    var user = authService.Register(dto.Username, dto.Password);
+    if (user == null)
+        return Results.BadRequest(new { message = "Username already exists" });
+
+    var token = authService.GenerateToken(user);
+    return Results.Ok(new AuthResponseDto(token, user.Username));
+});
+
+app.MapPost("/api/auth/login", ([FromBody] LoginDto dto) =>
+{
+    var user = authService.Login(dto.Username, dto.Password);
+    if (user == null)
+        return Results.Unauthorized();
+
+    var token = authService.GenerateToken(user);
+    return Results.Ok(new AuthResponseDto(token, user.Username));
+});
+
+app.MapGet("/api/projects", [Authorize] (HttpContext context) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var userProjects = projects.Where(p => p.UserId == userId).ToList();
+    return Results.Ok(userProjects);
+});
+
+app.MapPost("/api/projects", [Authorize] (HttpContext context, [FromBody] CreateProjectDto dto) =>
+{
+    if (string.IsNullOrWhiteSpace(dto.Title))
+        return Results.BadRequest(new { message = "Title is required" });
+
+    if (dto.Title.Length < 3 || dto.Title.Length > 100)
+        return Results.BadRequest(new { message = "Title must be between 3 and 100 characters" });
+
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+
+    var project = new Project
+    {
+        Id = Guid.NewGuid(),
+        Title = dto.Title,
+        Description = dto.Description,
+        CreatedAt = DateTime.UtcNow,
+        UserId = userId
+    };
+
+    projects.Add(project);
+    return Results.Created($"/api/projects/{project.Id}", project);
+});
+
+app.MapGet("/api/projects/{id}", [Authorize] (HttpContext context, Guid id) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var project = projects.FirstOrDefault(p => p.Id == id && p.UserId == userId);
+
+    if (project == null)
+        return Results.NotFound(new { message = "Project not found" });
+
+    return Results.Ok(project);
+});
+
+app.MapDelete("/api/projects/{id}", [Authorize] (HttpContext context, Guid id) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var project = projects.FirstOrDefault(p => p.Id == id && p.UserId == userId);
+
+    if (project == null)
+        return Results.NotFound(new { message = "Project not found" });
+
+    var projectTasks = tasks.Where(t => t.ProjectId == id).ToList();
+    foreach (var task in projectTasks)
+        tasks.Remove(task);
+
+    projects.Remove(project);
+    return Results.NoContent();
+});
+
+app.MapPost("/api/projects/{projectId}/tasks", [Authorize] (HttpContext context, Guid projectId, [FromBody] CreateTaskDto dto) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var project = projects.FirstOrDefault(p => p.Id == projectId && p.UserId == userId);
+
+    if (project == null)
+        return Results.NotFound(new { message = "Project not found" });
+
+    if (string.IsNullOrWhiteSpace(dto.Title))
+        return Results.BadRequest(new { message = "Title is required" });
+
+    var task = new TaskItem
+    {
+        Id = Guid.NewGuid(),
+        Title = dto.Title,
+        DueDate = dto.DueDate,
+        IsCompleted = false,
+        ProjectId = projectId
+    };
+
+    tasks.Add(task);
+    return Results.Created($"/api/tasks/{task.Id}", task);
+});
+
+app.MapGet("/api/projects/{projectId}/tasks", [Authorize] (HttpContext context, Guid projectId) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var project = projects.FirstOrDefault(p => p.Id == projectId && p.UserId == userId);
+
+    if (project == null)
+        return Results.NotFound(new { message = "Project not found" });
+
+    var projectTasks = tasks.Where(t => t.ProjectId == projectId).ToList();
+    return Results.Ok(projectTasks);
+});
+
+app.MapPut("/api/tasks/{id}", [Authorize] (HttpContext context, Guid id, [FromBody] UpdateTaskDto dto) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var task = tasks.FirstOrDefault(t => t.Id == id);
+
+    if (task == null)
+        return Results.NotFound(new { message = "Task not found" });
+
+    var project = projects.FirstOrDefault(p => p.Id == task.ProjectId && p.UserId == userId);
+    if (project == null)
+        return Results.NotFound(new { message = "Task not found" });
+
+    if (dto.Title != null)
+        task.Title = dto.Title;
+    if (dto.DueDate.HasValue)
+        task.DueDate = dto.DueDate;
+    if (dto.IsCompleted.HasValue)
+        task.IsCompleted = dto.IsCompleted.Value;
+
+    return Results.Ok(task);
+});
+
+app.MapDelete("/api/tasks/{id}", [Authorize] (HttpContext context, Guid id) =>
+{
+    var userId = Guid.Parse(context.User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    var task = tasks.FirstOrDefault(t => t.Id == id);
+
+    if (task == null)
+        return Results.NotFound(new { message = "Task not found" });
+
+    var project = projects.FirstOrDefault(p => p.Id == task.ProjectId && p.UserId == userId);
+    if (project == null)
+        return Results.NotFound(new { message = "Task not found" });
+
+    tasks.Remove(task);
+    return Results.NoContent();
+});
+
+app.Run();
+
+Test backend:
+  cd ProjectManagerAPI
+  dotnet build
+  dotnet run
+
+Commit:
+  cd ..
+  git add ProjectManagerAPI/Program.cs
+  git commit -m "feat: Implement API endpoints with JWT authorization"
+
+================================================================================
+COMMIT 4: Initialize React Frontend
+================================================================================
+
+Create React app:
+  npx create-react-app project-manager-ui --template typescript
+
+Install dependencies:
+  cd project-manager-ui
+  npm install axios react-router-dom
+
+Commit:
+  cd ..
+  git add project-manager-ui/
+  git commit -m "feat: Initialize React frontend with dependencies"
+
+================================================================================
+COMMIT 5: Types and Services
+================================================================================
+
+---
+FILE: project-manager-ui/src/types.ts
+---
+export interface User {
+  username: string;
+  token: string;
+}
+
+export interface Project {
+  id: string;
+  title: string;
+  description?: string;
+  createdAt: string;
+  userId: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  dueDate?: string;
+  isCompleted: boolean;
+  projectId: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  username: string;
+}
+
+Create services folder:
+  cd project-manager-ui/src
+  mkdir services
+
+---
+FILE: project-manager-ui/src/services/api.ts
+---
+import axios from 'axios';
+
+const API_URL = 'http://localhost:5124/api';
+
+const api = axios.create({
+  baseURL: API_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+export default api;
+
+---
+FILE: project-manager-ui/src/services/authService.ts
+---
+import api from './api';
+import { AuthResponse } from '../types';
+
+export const authService = {
+  async register(username: string, password: string): Promise<AuthResponse> {
+    const response = await api.post<AuthResponse>('/auth/register', {
+      username,
+      password,
+    });
+    return response.data;
+  },
+
+  async login(username: string, password: string): Promise<AuthResponse> {
+    const response = await api.post<AuthResponse>('/auth/login', {
+      username,
+      password,
+    });
+    return response.data;
+  },
+
+  logout() {
+    localStorage.removeItem('token');
+    localStorage.removeItem('username');
+  },
+
+  getToken(): string | null {
+    return localStorage.getItem('token');
+  },
+
+  getUsername(): string | null {
+    return localStorage.getItem('username');
+  },
+
+  isAuthenticated(): boolean {
+    return !!this.getToken();
+  },
+};
+
+---
+FILE: project-manager-ui/src/services/projectService.ts
+---
+import api from './api';
+import { Project, Task } from '../types';
+
+export const projectService = {
+  async getProjects(): Promise<Project[]> {
+    const response = await api.get<Project[]>('/projects');
+    return response.data;
+  },
+
+  async getProject(id: string): Promise<Project> {
+    const response = await api.get<Project>(`/projects/${id}`);
+    return response.data;
+  },
+
+  async createProject(title: string, description?: string): Promise<Project> {
+    const response = await api.post<Project>('/projects', {
+      title,
+      description,
+    });
+    return response.data;
+  },
+
+  async deleteProject(id: string): Promise<void> {
+    await api.delete(`/projects/${id}`);
+  },
+
+  async getProjectTasks(projectId: string): Promise<Task[]> {
+    const response = await api.get<Task[]>(`/projects/${projectId}/tasks`);
+    return response.data;
+  },
+
+  async createTask(projectId: string, title: string, dueDate?: string): Promise<Task> {
+    const response = await api.post<Task>(`/projects/${projectId}/tasks`, {
+      title,
+      dueDate,
+    });
+    return response.data;
+  },
+
+  async updateTask(id: string, updates: Partial<Task>): Promise<Task> {
+    const response = await api.put<Task>(`/tasks/${id}`, updates);
+    return response.data;
+  },
+
+  async deleteTask(id: string): Promise<void> {
+    await api.delete(`/tasks/${id}`);
+  },
+};
+
+Commit:
+  cd ../../..
+  git add project-manager-ui/src/types.ts project-manager-ui/src/services/
+  git commit -m "feat: Add TypeScript types and API services"
+
+================================================================================
+COMMIT 6: Authentication Components
+================================================================================
+
+Create components folder:
+  cd project-manager-ui/src
+  mkdir components
+
+---
+FILE: project-manager-ui/src/components/Login.tsx
+---
+import React, { useState, FormEvent } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
+import { authService } from '../services/authService';
+import './Auth.css';
+
+const Login: React.FC = () => {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      const response = await authService.login(username, password);
+      localStorage.setItem('token', response.token);
+      localStorage.setItem('username', response.username);
+      navigate('/dashboard');
+    } catch (err: any) {
+      setError(err.response?.data?.message || 'Invalid username or password');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="auth-container">
+      <div className="auth-card">
+        <h2>Login</h2>
+        <form onSubmit={handleSubmit}>
+          {error && <div className="error-message">{error}</div>}
+          <div className="form-group">
+            <label>Username</label>
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+            />
+          </div>
+          <div className="form-group">
+            <label>Password</label>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+          <button type="submit" disabled={loading}>
+            {loading ? 'Logging in...' : 'Login'}
+          </button>
+        </form>
+        <p className="auth-link">
+          Don't have an account? <Link to="/register">Register</Link>
+        </p>
+      </div>
+    </div>
+  );
+};
+
+export default Login;
+
+---
+FILE: project-manager-ui/src/components/Register.tsx
+---
+import React, { useState, FormEvent } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
+import { authService } from '../services/authService';
+import './Auth.css';
+
+const Register: React.FC = () => {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+
+    if (password !== confirmPassword) {
+      setError('Passwords do not match');
+      return;
+    }
+
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters');
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const response = await authService.register(username, password);
+      localStorage.setItem('token', response.token);
+      localStorage.setItem('username', response.username);
+      navigate('/dashboard');
+    } catch (err: any) {
+      setError(err.response?.data?.message || 'Registration failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="auth-container">
+      <div className="auth-card">
+        <h2>Register</h2>
+        <form onSubmit={handleSubmit}>
+          {error && <div className="error-message">{error}</div>}
+          <div className="form-group">
+            <label>Username</label>
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+            />
+          </div>
+          <div className="form-group">
+            <label>Password</label>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+          <div className="form-group">
+            <label>Confirm Password</label>
+            <input
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              required
+            />
+          </div>
+          <button type="submit" disabled={loading}>
+            {loading ? 'Registering...' : 'Register'}
+          </button>
+        </form>
+        <p className="auth-link">
+          Already have an account? <Link to="/login">Login</Link>
+        </p>
+      </div>
+    </div>
+  );
+};
+
+export default Register;
+
+---
+FILE: project-manager-ui/src/components/Auth.css
+---
+.auth-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  background-color: #f5f5f5;
+}
+
+.auth-card {
+  background: white;
+  padding: 40px;
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+  width: 100%;
+  max-width: 400px;
+}
+
+.auth-card h2 {
+  text-align: center;
+  margin-bottom: 30px;
+  color: #333;
+}
+
+.form-group {
+  margin-bottom: 20px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 5px;
+  color: #555;
+  font-weight: 500;
+}
+
+.form-group input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+.form-group input:focus {
+  outline: none;
+  border-color: #007bff;
+}
+
+button {
+  width: 100%;
+  padding: 12px;
+  background-color: #007bff;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  font-size: 16px;
+  cursor: pointer;
+  transition: background-color 0.3s;
+}
+
+button:hover:not(:disabled) {
+  background-color: #0056b3;
+}
+
+button:disabled {
+  background-color: #ccc;
+  cursor: not-allowed;
+}
+
+.error-message {
+  background-color: #f8d7da;
+  color: #721c24;
+  padding: 10px;
+  border-radius: 4px;
+  margin-bottom: 20px;
+  border: 1px solid #f5c6cb;
+}
+
+.auth-link {
+  text-align: center;
+  margin-top: 20px;
+  color: #666;
+}
+
+.auth-link a {
+  color: #007bff;
+  text-decoration: none;
+}
+
+.auth-link a:hover {
+  text-decoration: underline;
+}
+
+Commit:
+  cd ../../..
+  git add project-manager-ui/src/components/
+  git commit -m "feat: Add authentication components"
+
+================================================================================
+COMMIT 7: Dashboard Component
+================================================================================
+
+---
+FILE: project-manager-ui/src/components/Dashboard.tsx
+---
+import React, { useState, useEffect, FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { authService } from '../services/authService';
+import { projectService } from '../services/projectService';
+import { Project } from '../types';
+import './Dashboard.css';
+
+const Dashboard: React.FC = () => {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [showModal, setShowModal] = useState(false);
+  const [newProjectTitle, setNewProjectTitle] = useState('');
+  const [newProjectDesc, setNewProjectDesc] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+  const username = authService.getUsername();
+
+  useEffect(() => {
+    fetchProjects();
+  }, []);
+
+  const fetchProjects = async () => {
+    try {
+      const data = await projectService.getProjects();
+      setProjects(data);
+    } catch (err) {
+      console.error('Error fetching projects:', err);
+    }
+  };
+
+  const handleCreateProject = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      const newProject = await projectService.createProject(
+        newProjectTitle,
+        newProjectDesc || undefined
+      );
+      setProjects([...projects, newProject]);
+      setShowModal(false);
+      setNewProjectTitle('');
+      setNewProjectDesc('');
+    } catch (err: any) {
+      setError(err.response?.data?.message || 'Failed to create project');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    if (!window.confirm('Are you sure you want to delete this project?')) {
+      return;
+    }
+
+    try {
+      await projectService.deleteProject(id);
+      setProjects(projects.filter((p) => p.id !== id));
+    } catch (err) {
+      console.error('Error deleting project:', err);
+    }
+  };
+
+  const handleLogout = () => {
+    authService.logout();
+    navigate('/login');
+  };
+
+  return (
+    <div className="dashboard">
+      <nav className="navbar">
+        <h1>Project Manager</h1>
+        <div className="nav-right">
+          <span>Welcome, {username}</span>
+          <button onClick={handleLogout} className="logout-btn">
+            Logout
+          </button>
+        </div>
+      </nav>
+
+      <div className="dashboard-content">
+        <div className="dashboard-header">
+          <h2>My Projects</h2>
+          <button onClick={() => setShowModal(true)} className="btn-primary">
+            + New Project
+          </button>
+        </div>
+
+        <div className="projects-grid">
+          {projects.length === 0 ? (
+            <p className="no-projects">
+              No projects yet. Create your first project to get started!
+            </p>
+          ) : (
+            projects.map((project) => (
+              <div
+                key={project.id}
+                className="project-card"
+                onClick={() => navigate(`/projects/${project.id}`)}
+              >
+                <h3>{project.title}</h3>
+                {project.description && <p>{project.description}</p>}
+                <div className="card-footer">
+                  <small>
+                    Created: {new Date(project.createdAt).toLocaleDateString()}
+                  </small>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteProject(project.id);
+                    }}
+                    className="btn-delete"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {showModal && (
+        <div className="modal-overlay" onClick={() => setShowModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Create New Project</h3>
+            <form onSubmit={handleCreateProject}>
+              {error && <div className="error-message">{error}</div>}
+              <div className="form-group">
+                <label>Project Title *</label>
+                <input
+                  type="text"
+                  value={newProjectTitle}
+                  onChange={(e) => setNewProjectTitle(e.target.value)}
+                  required
+                  maxLength={100}
+                />
+              </div>
+              <div className="form-group">
+                <label>Description (optional)</label>
+                <textarea
+                  value={newProjectDesc}
+                  onChange={(e) => setNewProjectDesc(e.target.value)}
+                  rows={4}
+                  maxLength={500}
+                />
+              </div>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={loading} className="btn-primary">
+                  {loading ? 'Creating...' : 'Create'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default Dashboard;
+
+---
+FILE: project-manager-ui/src/components/Dashboard.css
+---
+.dashboard {
+  min-height: 100vh;
+  background-color: #f5f5f5;
+}
+
+.navbar {
+  background-color: white;
+  padding: 15px 30px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.navbar h1 {
+  margin: 0;
+  font-size: 24px;
+  color: #333;
+}
+
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.nav-right span {
+  color: #666;
+}
+
+.logout-btn {
+  padding: 8px 16px;
+  background-color: #dc3545;
+  width: auto;
+}
+
+.logout-btn:hover {
+  background-color: #c82333;
+}
+
+.dashboard-content {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+.dashboard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 30px;
+}
+
+.dashboard-header h2 {
+  margin: 0;
+  color: #333;
+}
+
+.btn-primary {
+  padding: 10px 20px;
+  background-color: #007bff;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  width: auto;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: #0056b3;
+}
+
+.projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 20px;
+}
+
+.no-projects {
+  text-align: center;
+  color: #999;
+  padding: 40px;
+  grid-column: 1 / -1;
+}
+
+.project-card {
+  background: white;
+  padding: 20px;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.project-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+}
+
+.project-card h3 {
+  margin: 0 0 10px 0;
+  color: #333;
+}
+
+.project-card p {
+  margin: 0 0 15px 0;
+  color: #666;
+  font-size: 14px;
+}
+
+.card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 15px;
+  border-top: 1px solid #eee;
+}
+
+.card-footer small {
+  color: #999;
+}
+
+.btn-delete {
+  padding: 5px 10px;
+  background-color: #dc3545;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  width: auto;
+}
+
+.btn-delete:hover {
+  background-color: #c82333;
+}
+
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 1000;
+}
+
+.modal {
+  background: white;
+  padding: 30px;
+  border-radius: 8px;
+  width: 90%;
+  max-width: 500px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.modal h3 {
+  margin-top: 0;
+  color: #333;
+}
+
+.modal textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-family: inherit;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.btn-secondary {
+  padding: 10px 20px;
+  background-color: #6c757d;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  width: auto;
+}
+
+.btn-secondary:hover {
+  background-color: #5a6268;
+}
+
+Commit:
+  git add project-manager-ui/src/components/Dashboard.*
+  git commit -m "feat: Add Dashboard with project management"
+
+================================================================================
+COMMIT 8: Project Details Component
+================================================================================
+
+---
+FILE: project-manager-ui/src/components/ProjectDetails.tsx
+---
+import React, { useState, useEffect, FormEvent } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { authService } from '../services/authService';
+import { projectService } from '../services/projectService';
+import { Project, Task } from '../types';
+import './ProjectDetails.css';
+
+const ProjectDetails: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [project, setProject] = useState<Project | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [showModal, setShowModal] = useState(false);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskDueDate, setNewTaskDueDate] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const username = authService.getUsername();
+
+  useEffect(() => {
+    if (id) {
+      fetchProject();
+      fetchTasks();
+    }
+  }, [id]);
+
+  const fetchProject = async () => {
+    try {
+      const data = await projectService.getProject(id!);
+      setProject(data);
+    } catch (err) {
+      console.error('Error fetching project:', err);
+      navigate('/dashboard');
+    }
+  };
+
+  const fetchTasks = async () => {
+    try {
+      const data = await projectService.getProjectTasks(id!);
+      setTasks(data);
+    } catch (err) {
+      console.error('Error fetching tasks:', err);
+    }
+  };
+
+  const handleCreateTask = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      const newTask = await projectService.createTask(
+        id!,
+        newTaskTitle,
+        newTaskDueDate || undefined
+      );
+      setTasks([...tasks, newTask]);
+      setShowModal(false);
+      setNewTaskTitle('');
+      setNewTaskDueDate('');
+    } catch (err: any) {
+      setError(err.response?.data?.message || 'Failed to create task');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleToggleComplete = async (task: Task) => {
+    try {
+      const updated = await projectService.updateTask(task.id, {
+        isCompleted: !task.isCompleted,
+      });
+      setTasks(tasks.map((t) => (t.id === task.id ? updated : t)));
+    } catch (err) {
+      console.error('Error updating task:', err);
+    }
+  };
+
+  const handleDeleteTask = async (taskId: string) => {
+    if (!window.confirm('Are you sure you want to delete this task?')) {
+      return;
+    }
+
+    try {
+      await projectService.deleteTask(taskId);
+      setTasks(tasks.filter((t) => t.id !== taskId));
+    } catch (err) {
+      console.error('Error deleting task:', err);
+    }
+  };
+
+  const handleLogout = () => {
+    authService.logout();
+    navigate('/login');
+  };
+
+  if (!project) {
+    return <div>Loading...</div>;
+  }
+
+  return (
+    <div className="project-details">
+      <nav className="navbar">
+        <div className="nav-left">
+          <button onClick={() => navigate('/dashboard')} className="back-btn">
+            ← Back
+          </button>
+          <h1>{project.title}</h1>
+        </div>
+        <div className="nav-right">
+          <span>Welcome, {username}</span>
+          <button onClick={handleLogout} className="logout-btn">
+            Logout
+          </button>
+        </div>
+      </nav>
+
+      <div className="project-content">
+        {project.description && (
+          <div className="project-description">
+            <h3>Description</h3>
+            <p>{project.description}</p>
+          </div>
+        )}
+
+        <div className="tasks-section">
+          <div className="tasks-header">
+            <h2>Tasks</h2>
+            <button onClick={() => setShowModal(true)} className="btn-primary">
+              + Add Task
+            </button>
+          </div>
+
+          <div className="tasks-list">
+            {tasks.length === 0 ? (
+              <p className="no-tasks">
+                No tasks yet. Add a task to get started!
+              </p>
+            ) : (
+              tasks.map((task) => (
+                <div key={task.id} className="task-item">
+                  <div className="task-main">
+                    <input
+                      type="checkbox"
+                      checked={task.isCompleted}
+                      onChange={() => handleToggleComplete(task)}
+                    />
+                    <span className={task.isCompleted ? 'completed' : ''}>
+                      {task.title}
+                    </span>
+                  </div>
+                  <div className="task-actions">
+                    {task.dueDate && (
+                      <small>
+                        Due: {new Date(task.dueDate).toLocaleDateString()}
+                      </small>
+                    )}
+                    <button
+                      onClick={() => handleDeleteTask(task.id)}
+                      className="btn-delete"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+      {showModal && (
+        <div className="modal-overlay" onClick={() => setShowModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Add New Task</h3>
+            <form onSubmit={handleCreateTask}>
+              {error && <div className="error-message">{error}</div>}
+              <div className="form-group">
+                <label>Task Title *</label>
+                <input
+                  type="text"
+                  value={newTaskTitle}
+                  onChange={(e) => setNewTaskTitle(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Due Date (optional)</label>
+                <input
+                  type="date"
+                  value={newTaskDueDate}
+                  onChange={(e) => setNewTaskDueDate(e.target.value)}
+                />
+              </div>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={loading} className="btn-primary">
+                  {loading ? 'Adding...' : 'Add Task'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default ProjectDetails;
+
+---
+FILE: project-manager-ui/src/components/ProjectDetails.css
+---
+.project-details {
+  min-height: 100vh;
+  background-color: #f5f5f5;
+}
+
+.nav-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.back-btn {
+  padding: 8px 16px;
+  background-color: #6c757d;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  width: auto;
+}
+
+.back-btn:hover {
+  background-color: #5a6268;
+}
+
+.project-content {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+.project-description {
+  background: white;
+  padding: 20px;
+  border-radius: 8px;
+  margin-bottom: 30px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.project-description h3 {
+  margin-top: 0;
+  color: #333;
+}
+
+.project-description p {
+  color: #666;
+  line-height: 1.6;
+}
+
+.tasks-section {
+  background: white;
+  padding: 20px;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.tasks-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+  padding-bottom: 15px;
+  border-bottom: 2px solid #eee;
+}
+
+.tasks-header h2 {
+  margin: 0;
+  color: #333;
+}
+
+.tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.no-tasks {
+  text-align: center;
+  color: #999;
+  padding: 40px 20px;
+}
+
+.task-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 15px;
+  border: 1px solid #eee;
+  border-radius: 4px;
+  transition: background-color 0.2s;
+}
+
+.task-item:hover {
+  background-color: #f8f9fa;
+}
+
+.task-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+}
+
+.task-main input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.task-main span {
+  font-size: 16px;
+  color: #333;
+}
+
+.task-main span.completed {
+  text-decoration: line-through;
+  color: #999;
+}
+
+.task-actions {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+
+.task-actions small {
+  color: #666;
+}
+
+Commit:
+  git add project-manager-ui/src/components/ProjectDetails.*
+  git commit -m "feat: Add ProjectDetails with task management"
+
+================================================================================
+COMMIT 9: Routing and Protected Routes
+================================================================================
+
+---
+FILE: project-manager-ui/src/components/PrivateRoute.tsx
+---
+import React from 'react';
+import { Navigate } from 'react-router-dom';
+import { authService } from '../services/authService';
+
+interface PrivateRouteProps {
+  children: React.ReactElement;
+}
+
+const PrivateRoute: React.FC<PrivateRouteProps> = ({ children }) => {
+  return authService.isAuthenticated() ? children : <Navigate to="/login" />;
+};
+
+export default PrivateRoute;
+
+---
+FILE: project-manager-ui/src/App.tsx (COMPLETE REPLACEMENT)
+---
+import React from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import Login from './components/Login';
+import Register from './components/Register';
+import Dashboard from './components/Dashboard';
+import ProjectDetails from './components/ProjectDetails';
+import PrivateRoute from './components/PrivateRoute';
+import { authService } from './services/authService';
+import './App.css';
+
+function App() {
+  return (
+    <Router>
+      <Routes>
+        <Route
+          path="/"
+          element={
+            authService.isAuthenticated() ? (
+              <Navigate to="/dashboard" />
+            ) : (
+              <Navigate to="/login" />
+            )
+          }
+        />
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route
+          path="/dashboard"
+          element={
+            <PrivateRoute>
+              <Dashboard />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path="/projects/:id"
+          element={
+            <PrivateRoute>
+              <ProjectDetails />
+            </PrivateRoute>
+          }
+        />
+      </Routes>
+    </Router>
+  );
+}
+
+export default App;
+
+---
+FILE: project-manager-ui/src/App.css (COMPLETE REPLACEMENT)
+---
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.App {
+  min-height: 100vh;
+}
+
+---
+FILE: project-manager-ui/public/index.html (UPDATE TITLE)
+---
+Change line: <title>React App</title>
+To: <title>Project Manager</title>
+
+Commit:
+  git add project-manager-ui/src/
+  git commit -m "feat: Add routing with protected routes"
+
+================================================================================
+COMMIT 10: Final Documentation
+================================================================================
+
+---
+FILE: README.md (in assn2 root)
+---
+# Mini Project Manager
+
+Full-stack project management system with JWT authentication.
+
+## Features
+
+- User registration and login
+- JWT token-based authentication
+- Create and manage projects
+- Add tasks to projects with due dates
+- Toggle task completion
+- Delete projects and tasks
+- Protected routes and authorization
+
+## Technology Stack
+
+**Backend:**
+- .NET 9.0 Web API
+- JWT Authentication
+- In-memory storage
+- Password hashing (SHA256)
+
+**Frontend:**
+- React 19 with TypeScript
+- React Router v6
+- Axios for API calls
+- LocalStorage for JWT
+
+## Setup & Run
+
+### Backend:
+```bash
+cd ProjectManagerAPI
+dotnet restore
+dotnet build
+dotnet run
+```
+API: http://localhost:5124
+
+### Frontend:
+```bash
+cd project-manager-ui
+npm install
+npm start
+```
+App: http://localhost:3000
+
+## API Endpoints
+
+**Auth:**
+- POST /api/auth/register
+- POST /api/auth/login
+
+**Projects (Auth Required):**
+- GET /api/projects
+- POST /api/projects
+- GET /api/projects/{id}
+- DELETE /api/projects/{id}
+
+**Tasks (Auth Required):**
+- GET /api/projects/{projectId}/tasks
+- POST /api/projects/{projectId}/tasks
+- PUT /api/tasks/{id}
+- DELETE /api/tasks/{id}
+
+## Usage
+
+1. Register new account
+2. Login with credentials
+3. Create projects from dashboard
+4. Click project to manage tasks
+5. Add/toggle/delete tasks
+6. Delete projects when done
+
+## Security
+
+- SHA256 password hashing
+- JWT tokens (7-day expiration)
+- Protected API endpoints
+- User data isolation
+
+Commit:
+  git add README.md
+  git commit -m "docs: Add project documentation"
+
+================================================================================
+VERIFICATION & TESTING
+================================================================================
+
+Check commits:
+  git log --oneline
+
+Should show 10 commits total.
+
+Run both applications:
+
+Terminal 1:
+  cd ProjectManagerAPI
+  dotnet run
+
+Terminal 2:
+  cd project-manager-ui
+  npm start
+
+Test flow:
+1. Register account (username + password 6+ chars)
+2. Auto-login after registration
+3. Create project with title and description
+4. Click project to view details
+5. Add tasks with optional due dates
+6. Click checkbox to toggle completion
+7. Delete tasks and projects
+8. Logout and login again
+9. Verify data persistence during session
+
+================================================================================
+TROUBLESHOOTING
+================================================================================
+
+Port conflicts:
+- Backend: Edit launchSettings.json
+- Frontend: PORT=3001 npm start
+
+CORS errors:
+- Verify backend is running
+- Check CORS policy in Program.cs
+
+Auth issues:
+- Clear LocalStorage
+- Check JWT secret in appsettings.json
+- Verify token in Network tab
+
+Build errors:
+- dotnet clean && dotnet restore
+- npm cache clean --force
+
+================================================================================
+END OF SETUP INSTRUCTIONS
+================================================================================
+
+For Assignment 2 (20 Credits)
+Mini Project Manager Application
+
+Last updated: 2025
